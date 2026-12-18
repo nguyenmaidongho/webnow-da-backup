@@ -289,4 +289,5 @@ return [
     'Không thấy mật khẩu của kho restic {dest}.' => 'The restic password for {dest} is missing.',
     'Không đo được dung lượng {path}: {detail}' => 'Couldn\'t measure the size of {path}: {detail}',
     'Không đo được dung lượng kho: {detail}' => 'Couldn\'t measure the destination size: {detail}',
+    'Không ghi được cấu hình rclone.' => 'Couldn\'t write the rclone configuration.',
 ];

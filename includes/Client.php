@@ -53,6 +53,7 @@ final class WNBClient
                 self::plainError($e->getMessage(), $raw);
                 return;
             }
+            @set_time_limit(0);
             header('Content-Type: application/gzip');
             header('Content-Disposition: attachment; filename="' . $d['filename'] . '"');
             header('Content-Length: ' . filesize($d['path']));
@@ -74,6 +75,7 @@ final class WNBClient
         if (!is_array($meta) || empty($meta['ok'])) {
             self::plainError($meta['error'] ?? 'Không tải được file.', $raw);
         } else {
+            @set_time_limit(0);
             $name = preg_replace('/[^A-Za-z0-9._\-]/', '', (string)$meta['filename']);
             self::headers(200, [
                 'Content-Type' => 'application/gzip',
@@ -82,7 +84,14 @@ final class WNBClient
                 'Cache-Control' => 'no-store',
             ], $raw);
             while (!feof($pipes[1])) {
-                echo fread($pipes[1], 1048576);
+                if (connection_aborted()) {
+                    break;
+                }
+                $chunk = fread($pipes[1], 1048576);
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                echo $chunk;
                 flush();
             }
         }

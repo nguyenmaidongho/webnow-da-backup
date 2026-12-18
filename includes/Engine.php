@@ -48,7 +48,20 @@ final class WNBEngine
         }
         WNBStorage::update('queue', function ($q) use ($task) {
             array_unshift($q, $task);
-            return array_slice($q, 0, 1000);
+            if (count($q) <= 1000) {
+                return $q;
+            }
+            // Không bao giờ cắt bỏ tác vụ đang chờ/đang chạy khi hàng đợi dài.
+            $active = [];
+            $done = [];
+            foreach ($q as $item) {
+                if (in_array($item['status'] ?? '', ['pending', 'running'], true)) {
+                    $active[] = $item;
+                } else {
+                    $done[] = $item;
+                }
+            }
+            return array_merge($active, array_slice($done, 0, max(0, 1000 - count($active))));
         });
         WNBStorage::log($task['id'], wnb_t('Tạo tác vụ {type} cho {user} (bởi {by}/{role}).', ['type' => $task['type'], 'user' => $task['username'], 'by' => $task['initiated_by'], 'role' => $task['role']]));
         return $task;
@@ -2047,7 +2060,7 @@ final class WNBEngine
         }
         if ($full || $scope === 'databases') {
             $want = $full ? $b['databases'] : $items;
-            $sel['databases'] = array_values(array_filter($want, fn($db) => in_array($db, $b['databases'], true) && strpos($db, $b['username'] . '_') === 0 && preg_match('/^[a-z0-9_]+$/i', $db)));
+            $sel['databases'] = array_values(array_filter($want, fn($db) => in_array($db, $b['databases'], true) && strpos($db, $b['username'] . '_') === 0 && preg_match('/^[a-z0-9_\-]+$/i', $db)));
         }
         if ($full || $scope === 'emails') {
             $want = $full ? $b['emails'] : $items;
@@ -2217,10 +2230,14 @@ final class WNBEngine
         self::mkdirSecure($stage, 0700);
         try {
             if ($homeItems === ['']) {
-                $need = (float)$b['size_mb'] * 1048576;
+                $need = (float)($b['size_mb'] ?? 0) * 1048576;
                 $free = @disk_free_space($stage);
-                if ($free !== false && $need > $free * 0.95) {
+                if ($free !== false && $need > 0 && $need > $free * 0.95) {
                     throw new WNBError('Không đủ dung lượng trống để dựng dữ liệu khôi phục (cần khoảng {gb} GB).', ['gb' => round($need / 1073741824, 1)]);
+                }
+                $minFree = (float)WNBStorage::settings()['min_free_gb'];
+                if ($free !== false && $need <= 0 && $minFree > 0 && $free / 1073741824 < $minFree) {
+                    throw new WNBError('Không đủ dung lượng trống để dựng dữ liệu khôi phục (cần khoảng {gb} GB).', ['gb' => round($minFree, 1)]);
                 }
             }
             self::step($task, 10, 'Tải dữ liệu cần thiết từ cloud');
@@ -2518,7 +2535,7 @@ final class WNBEngine
                 }
                 break;
             case 'databases':
-                $sel['databases'] = array_values(array_filter($items, fn($db) => in_array($db, (array)$b['databases'], true) && preg_match('/^[a-z0-9_]+$/i', $db)));
+                $sel['databases'] = array_values(array_filter($items, fn($db) => in_array($db, (array)$b['databases'], true) && preg_match('/^[a-z0-9_\-]+$/i', $db)));
                 break;
             case 'emails':
                 $sel['emails'] = array_values(array_filter($items, function ($e) use ($b) {
@@ -2960,8 +2977,15 @@ final class WNBEngine
             throw new WNBError('Không đọc được danh sách file trên cloud: {detail}', ['detail' => WNBShell::tail($out, 2)]);
         }
         $records = WNBRestic::recordsFromSnapshots($snaps, $dest, array_column(WNBStorage::read('backups'), 'id'));
+        $lastStep = 0.0;
+        $totalRec = count($records);
         foreach ($records as $i => $rec) {
-            self::step($task, 20 + (int)(70 * $i / max(1, count($records))), 'Đọc thông tin bản {id}', ['id' => $rec['id']]);
+            WNBShell::checkpoint();
+            $now = microtime(true);
+            if ($i === 0 || $i === $totalRec - 1 || $now - $lastStep >= 2.0) {
+                $lastStep = $now;
+                self::step($task, 20 + (int)(70 * $i / max(1, $totalRec)), 'Đọc thông tin bản {id}', ['id' => $rec['id']]);
+            }
             $m = [];
             if (WNBShell::run(WNBRestic::cmd($dest, 'dump --no-lock ' . escapeshellarg($rec['restic']['home']) . ' ' . escapeshellarg($rec['restic']['meta_path'] . '/manifest.json')), $m) === 0) {
                 $man = json_decode(implode("
@@ -3897,8 +3921,12 @@ final class WNBEngine
             }
         }
         foreach (glob(WNBStorage::path('tmp/*')) ?: [] as $f) {
-            if (filemtime($f) < $now - 3600) {
-                @unlink($f);
+            if (@filemtime($f) < $now - 3600) {
+                if (is_dir($f) && !is_link($f)) {
+                    self::rmrf($f);
+                } else {
+                    @unlink($f);
+                }
             }
         }
         foreach (glob(WNBStorage::path('cache/idx_*')) ?: [] as $f) {
@@ -3937,7 +3965,7 @@ final class WNBEngine
      * Các nguy cơ mất dữ liệu đang có: [['code' => khóa ổn định để chống gửi trùng, 'msg' => WNBLang::msg]].
      * Dùng cho banner Tổng quan và cảnh báo định kỳ qua Telegram/email.
      */
-    public static function healthIssues(): array
+    public static function healthIssues(?array $backups = null): array
     {
         $issues = [];
         $settings = WNBStorage::settings();
@@ -4016,7 +4044,7 @@ final class WNBEngine
             }
         }
         $last = [];
-        foreach (WNBStorage::read('backups') as $b) {
+        foreach ($backups ?? WNBStorage::read('backups') as $b) {
             if (($b['type'] ?? '') === 'backup') {
                 $t = strtotime((string)$b['created_at']) ?: 0;
                 $last[$b['username']] = max($last[$b['username']] ?? 0, $t);

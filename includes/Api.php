@@ -292,6 +292,7 @@ final class WNBApi
                 if ($dest && $dest['type'] !== 'local') {
                     WNBRclone::deleteRemote($dest['remote']);
                 }
+                @unlink(WNBRestic::keyFile($id));
                 WNBStorage::update('destinations', fn($l) => array_values(array_filter($l, fn($d) => $d['id'] !== $id)));
                 return $done('Đã xóa kho lưu trữ.');
 
@@ -556,7 +557,7 @@ final class WNBApi
             $state['server_host'] = WNBEngine::hostname();
             $state['default_subpath'] = WNBRclone::defaultSubpath();
             unset($state['settings']['telegram_token'], $state['settings']['telegram_chat_id']);
-            $state['health'] = array_map(fn($i) => WNBLang::render($i['msg']), WNBEngine::healthIssues());
+            $state['health'] = array_map(fn($i) => WNBLang::render($i['msg']), WNBEngine::healthIssues($allBackups));
             $deleted = array_values($deleted);
             usort($deleted, fn($a, $b) => strcmp($b['last_backup_at'], $a['last_backup_at']));
             $state['deleted_accounts'] = $deleted;

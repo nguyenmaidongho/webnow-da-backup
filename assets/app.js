@@ -114,17 +114,26 @@
     /* ============================== API ============================== */
 
     function api(action, params) {
-        var qs = new URLSearchParams();
-        qs.set('action', action);
-        qs.set('lang', LANG);
+        var body = new URLSearchParams();
+        body.set('action', action);
+        body.set('lang', LANG);
         Object.keys(params || {}).forEach(function (k) {
             var v = params[k];
             if (v === undefined || v === null) return;
-            qs.set(k, Array.isArray(v) ? JSON.stringify(v) : String(v));
+            body.set(k, Array.isArray(v) ? JSON.stringify(v) : String(v));
         });
-        if (S && S.csrf) qs.set('csrf', S.csrf);
-        var url = transport === 'raw' ? B.api + sep(B.api) + qs : B.page + sep(B.page) + 'wnb_api=1&' + qs;
-        return fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' })
+        if (S && S.csrf) body.set('csrf', S.csrf);
+        var url = transport === 'raw' ? B.api : B.page + sep(B.page) + 'wnb_api=1';
+        return fetch(url, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+            },
+            body: body.toString(),
+            cache: 'no-store'
+        })
             .then(function (r) { return r.text(); })
             .then(function (text) {
                 var res = parseResponse(text);

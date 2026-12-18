@@ -100,13 +100,18 @@ final class WNBRclone
         return escapeshellarg(self::binary()) . ' --config ' . escapeshellarg(self::configPath()) . $extra . ' ' . $args;
     }
 
-    /** Ghi/ghi đè một remote trong rclone.conf. Trường bí mật để trống = giữ giá trị cũ. */
+    /** Ghi/ghi đè một remote trong rclone.conf (có khóa độc quyền). Trường bí mật để trống = giữ giá trị cũ. */
     public static function saveRemote(string $name, string $kind, array $input): void
     {
-        $params = self::buildParams($name, $kind, $input);
-        $sections = self::parseConfig();
-        $sections[$name] = ['type' => self::TYPES[$kind]['type']] + $params;
-        self::writeConfig($sections);
+        $lock = WNBStorage::lock('rclone');
+        try {
+            $params = self::buildParams($name, $kind, $input);
+            $sections = self::parseConfig();
+            $sections[$name] = ['type' => self::TYPES[$kind]['type']] + $params;
+            self::writeConfig($sections);
+        } finally {
+            WNBStorage::unlock($lock);
+        }
     }
 
     /** Tham số remote sẽ ghi vào rclone.conf từ dữ liệu form (chưa ghi). */
@@ -164,9 +169,14 @@ final class WNBRclone
 
     public static function deleteRemote(string $name): void
     {
-        $sections = self::parseConfig();
-        unset($sections[$name]);
-        self::writeConfig($sections);
+        $lock = WNBStorage::lock('rclone');
+        try {
+            $sections = self::parseConfig();
+            unset($sections[$name]);
+            self::writeConfig($sections);
+        } finally {
+            WNBStorage::unlock($lock);
+        }
     }
 
     public static function readRemote(string $name): array
@@ -202,9 +212,20 @@ final class WNBRclone
                 $out .= $k . ' = ' . $v . "\n";
             }
         }
+        $file = self::configPath();
+        $tmp = $file . '.tmp' . bin2hex(random_bytes(4));
         $old = umask(0077);
-        file_put_contents(self::configPath(), $out);
+        $ok = @file_put_contents($tmp, $out) !== false;
         umask($old);
+        if (!$ok) {
+            @unlink($tmp);
+            throw new WNBError('Không ghi được cấu hình rclone.');
+        }
+        @chmod($tmp, 0600);
+        if (!@rename($tmp, $file)) {
+            @unlink($tmp);
+            throw new WNBError('Không ghi được cấu hình rclone.');
+        }
     }
 
     private static function obscure(string $plain): string
@@ -529,13 +550,20 @@ final class WNBRestic
 
     public static function setPassword(string $destId, string $password): void
     {
+        $file = self::keyFile($destId);
+        $tmp = $file . '.tmp' . bin2hex(random_bytes(4));
         $old = umask(0077);
-        $ok = @file_put_contents(self::keyFile($destId), $password . "\n") !== false;
+        $ok = @file_put_contents($tmp, $password . "\n") !== false;
         umask($old);
         if (!$ok) {
+            @unlink($tmp);
             throw new WNBError('Không ghi được mật khẩu kho restic.');
         }
-        @chmod(self::keyFile($destId), 0600);
+        @chmod($tmp, 0600);
+        if (!@rename($tmp, $file)) {
+            @unlink($tmp);
+            throw new WNBError('Không ghi được mật khẩu kho restic.');
+        }
     }
 
     public static function generatePassword(): string

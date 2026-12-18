@@ -45,7 +45,9 @@ final class WNBStorage
     {
         $file = self::dir() . '/' . $collection . '.json';
         $tmp = $file . '.tmp' . bin2hex(random_bytes(4));
-        $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        // backups và queue có thể lớn tới vài nghìn bản ghi: bỏ pretty-print để giảm ~40% dung lượng và tăng tốc đọc/ghi.
+        $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | (in_array($collection, ['backups', 'queue'], true) ? 0 : JSON_PRETTY_PRINT);
+        $json = json_encode($data, $flags);
         $old = umask(0077);
         $ok = @file_put_contents($tmp, $json) !== false;
         umask($old);
